@@ -1,0 +1,64 @@
+name: Xtract3D APK
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Название и экран эффектов
+        run: |
+          sed -i 's#\(name="app_name"[^>]*>\)[^<]*<#\1Xtract3D player<#' app/src/main/res/values*/*.xml
+          M=app/src/main/AndroidManifest.xml
+          sed -i 's#</application>#<activity android:name="org.akanework.gramophone.fx.FxActivity" android:label="Xtract3D FX" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application>#' $M
+          echo 'releaseType="SelfBuilt"' > package.properties
+      - name: Где подключать эффекты
+        run: |
+          grep -rnE "DefaultAudioSink|buildAudioSink|setAudioProcessor|FloatOutput" app/src/main || true
+          grep -rq "XtractProcessor(" app/src/main --exclude=XtractFx.kt || echo "::warning::Эффекты ещё не подключены к плееру"
+      - name: Иконка и подключение эффектов
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          P = pathlib.Path
+          res = P("app/src/main/res")
+          def put(path, text):
+              f = res / path; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text)
+          ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+          horn = "M30,31C46,33 58,43 63,59L56,63C49,55 39,53 29,57C22,50 23,38 30,31Z"
+          tube = "M59,60C66,68 62,73 52,71"
+          box = "M36,72H72V80H36Z"
+          vec = f'<vector {ns} android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#F2E8D5" android:pathData="{horn}"/><path android:strokeColor="#F2E8D5" android:strokeWidth="5" android:pathData="{tube}"/><path android:fillColor="#F2E8D5" android:pathData="{box}"/></vector>'
+          put("drawable/xt_fg.xml", vec)
+          put("drawable/xt_bg.xml", f'<shape {ns}><solid android:color="#1F3A3D"/></shape>')
+          put("drawable/xt_icon.xml", f'<layer-list {ns}><item android:drawable="@drawable/xt_bg"/><item android:drawable="@drawable/xt_fg"/></layer-list>')
+          put("drawable-anydpi-v26/xt_icon.xml", f'<adaptive-icon {ns}><background android:drawable="@drawable/xt_bg"/><foreground android:drawable="@drawable/xt_fg"/><monochrome android:drawable="@drawable/xt_fg"/></adaptive-icon>')
+          m = P("app/src/main/AndroidManifest.xml")
+          m.write_text(re.sub(r'android:(icon|roundIcon)="[^"]*"', r'android:\1="@drawable/xt_icon"', m.read_text()))
+
+          files = [f for f in P("app/src/main").rglob("*.kt") if f.name != "XtractFx.kt" and "DefaultAudioSink.Builder(" in f.read_text()]
+          done = False
+          for f in files:
+              t = f.read_text()
+              if re.search(r"setAudioProcessor(s|Chain)\(", t):
+                  continue
+              t, n = re.subn(r"DefaultAudioSink\.Builder\([^()]*\)", lambda x: x.group(0) + ".setAudioProcessors(arrayOf(org.akanework.gramophone.fx.XtractProcessor(context)))", t)
+              t = re.sub(r"setEnableFloatOutput\([^()]*\)", "setEnableFloatOutput(false)", t)
+              if n:
+                  f.write_text(t); done = True; print("Эффекты подключены:", f)
+          if not done:
+              print("::warning::Эффекты не подключены автоматически")
+              for f in files:
+                  print("=====", f); print(f.read_text())
+          PY
+      - run: ./gradlew :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xtract3D-player
+          path: app/build/outputs/apk/**/*.apk
