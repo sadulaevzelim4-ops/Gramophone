@@ -98,11 +98,12 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
     private var seen = -1
     private var wasReverb = false
 
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT)
-            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
-        return inputAudioFormat
-    }
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
+        when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT,
+            C.ENCODING_PCM_FLOAT -> inputAudioFormat
+            else -> AudioProcessor.AudioFormat.NOT_SET
+        }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val out = replaceOutputBuffer(inputBuffer.remaining())
@@ -123,14 +124,36 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
         }
         // запас по громкости, чтобы подъём полос не давал хрип
         val pre = if (eqOn) 10f.pow(-max(0f, Fx.gains.max()) / 20f) else 1f
+        if (!eqOn && !rvOn) {
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
+        val enc = inputAudioFormat.encoding
         var c = 0
-        while (inputBuffer.remaining() >= 2) {
-            val s = inputBuffer.short
-            if (!eqOn && !rvOn) out.putShort(s) else {
-                var x = s / 32768f * pre
-                if (eqOn) for (f in eq[c]) x = f.run(x)
-                if (rvOn) x = x * (1 - Fx.wet * .5f) + rv[c].run(x) * Fx.wet
-                out.putShort((x * 32767f).coerceIn(-32768f, 32767f).toInt().toShort())
+        while (inputBuffer.hasRemaining()) {
+            var x = pre * when (enc) {
+                C.ENCODING_PCM_16BIT -> inputBuffer.short / 32768f
+                C.ENCODING_PCM_24BIT -> {
+                    val lo = inputBuffer.get().toInt() and 255
+                    val mid = inputBuffer.get().toInt() and 255
+                    val hi = inputBuffer.get().toInt()
+                    (lo or (mid shl 8) or (hi shl 16)) / 8388608f
+                }
+                C.ENCODING_PCM_32BIT -> inputBuffer.int / 2147483648f
+                else -> inputBuffer.float
+            }
+            if (eqOn) for (f in eq[c]) x = f.run(x)
+            if (rvOn) x = x * (1 - Fx.wet * .5f) + rv[c].run(x) * Fx.wet
+            x = x.coerceIn(-1f, 1f)
+            when (enc) {
+                C.ENCODING_PCM_16BIT -> out.putShort((x * 32767f).toInt().toShort())
+                C.ENCODING_PCM_24BIT -> {
+                    val v = (x * 8388607f).toInt()
+                    out.put(v.toByte()); out.put((v shr 8).toByte()); out.put((v shr 16).toByte())
+                }
+                C.ENCODING_PCM_32BIT -> out.putInt((x * 2147483647.0).toInt())
+                else -> out.putFloat(x)
             }
             c = (c + 1) % ch
         }
