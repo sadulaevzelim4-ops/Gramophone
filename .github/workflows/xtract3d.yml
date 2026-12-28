@@ -16,7 +16,7 @@ jobs:
         run: |
           sed -i 's#\(name="app_name"[^>]*>\)[^<]*<#\1Xtract3D player<#' app/src/main/res/values*/*.xml
           M=app/src/main/AndroidManifest.xml
-          sed -i 's#</application>#<activity android:name="org.akanework.gramophone.fx.FxActivity" android:label="Эквалайзер и реверб" android:exported="false"><intent-filter><action android:name="xtract3d.FX"/><category android:name="android.intent.category.DEFAULT"/></intent-filter></activity></application>#' $M
+          sed -i 's#</application>#<activity android:name="org.akanework.gramophone.fx.FxActivity" android:label="Эквалайзер и реверб" android:exported="true"><intent-filter><action android:name="xtract3d.FX"/><category android:name="android.intent.category.DEFAULT"/></intent-filter></activity></application>#' $M
           echo 'releaseType=SelfBuilt' > package.properties
           echo 'android { buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("debug"); applicationIdSuffix = ".xtract3d" } } }' >> app/build.gradle.kts
       - name: Кнопка эквалайзера и иконка
