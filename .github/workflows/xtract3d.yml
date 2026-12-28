@@ -12,17 +12,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Название и экран эффектов
+      - name: Название, эффекты внутри плеера, подпись
         run: |
           sed -i 's#\(name="app_name"[^>]*>\)[^<]*<#\1Xtract3D player<#' app/src/main/res/values*/*.xml
           M=app/src/main/AndroidManifest.xml
-          sed -i 's#</application>#<activity android:name="org.akanework.gramophone.fx.FxActivity" android:label="Xtract3D FX" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application>#' $M
+          sed -i 's#</application>#<activity android:name="org.akanework.gramophone.fx.FxActivity" android:label="Эквалайзер и реверб" android:exported="false"><intent-filter><action android:name="xtract3d.FX"/><category android:name="android.intent.category.DEFAULT"/></intent-filter></activity></application>#' $M
           echo 'releaseType=SelfBuilt' > package.properties
-      - name: Где подключать эффекты
-        run: |
-          grep -rnE "DefaultAudioSink|buildAudioSink|setAudioProcessor|FloatOutput" app/src/main || true
-          grep -rq "XtractProcessor(" app/src/main --exclude=XtractFx.kt || echo "::warning::Эффекты ещё не подключены к плееру"
-      - name: Иконка и подключение эффектов
+          echo 'android { buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("debug"); applicationIdSuffix = ".xtract3d" } } }' >> app/build.gradle.kts
+      - name: Кнопка эквалайзера и иконка
         run: |
           python3 - <<'PY'
           import re, pathlib
@@ -42,23 +39,22 @@ jobs:
           m = P("app/src/main/AndroidManifest.xml")
           m.write_text(re.sub(r'android:(icon|roundIcon)="[^"]*"', r'android:\1="@drawable/xt_icon"', m.read_text()))
 
-          files = [f for f in P("app/src/main").rglob("*.kt") if f.name != "XtractFx.kt" and "DefaultAudioSink.Builder(" in f.read_text()]
-          done = False
-          for f in files:
-              t = f.read_text()
-              if re.search(r"setAudioProcessor(s|Chain)\(", t):
-                  continue
-              t, n = re.subn(r"DefaultAudioSink\.Builder\([^()]*\)", lambda x: x.group(0) + ".setAudioProcessors(arrayOf(org.akanework.gramophone.fx.XtractProcessor(context)))", t)
-              t = re.sub(r"setEnableFloatOutput\([^()]*\)", "setEnableFloatOutput(false)", t)
-              if n:
-                  f.write_text(t); done = True; print("Эффекты подключены:", f)
-          if not done:
-              print("::warning::Эффекты не подключены автоматически")
-              for f in files:
-                  print("=====", f); print(f.read_text())
+          n = 0
+          for f in P("app/src/main").rglob("*.kt"):
+              lines = f.read_text().split("\n")
+              for i, l in enumerate(lines):
+                  if l.startswith("import"):
+                      continue
+                  lines[i], k = re.subn(r"(?:[\w.]*AudioEffect\.)?\bACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL\b", '"xtract3d.FX"', l)
+                  if k:
+                      n += k; print(f, i + 1, lines[i])
+              f.write_text("\n".join(lines))
+          if n == 0:
+              raise SystemExit("Кнопка эквалайзера в плеере не найдена")
           PY
-      - run: ./gradlew :app:assembleDebug
+          grep -rq "rgAp, xfx" app/src/main || echo "::warning::Эффекты не подключены к звуку"
+      - run: ./gradlew :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: Xtract3D-player
-          path: app/build/outputs/apk/**/*.apk
+          path: app/build/outputs/apk/release/*.apk
