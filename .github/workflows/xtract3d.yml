@@ -17,7 +17,7 @@ jobs:
           sed -i 's#\(name="app_name"[^>]*>\)[^<]*<#\1Xtract3D player<#' app/src/main/res/values*/*.xml
           M=app/src/main/AndroidManifest.xml
           sed -i 's#</application>#<activity android:name="org.akanework.gramophone.fx.FxActivity" android:label="Xtract3D FX" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application>#' $M
-          echo 'releaseType="SelfBuilt"' > package.properties
+          echo 'releaseType=SelfBuilt' > package.properties
       - name: Где подключать эффекты
         run: |
           grep -rnE "DefaultAudioSink|buildAudioSink|setAudioProcessor|FloatOutput" app/src/main || true
