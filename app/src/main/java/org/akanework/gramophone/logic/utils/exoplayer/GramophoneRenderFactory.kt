@@ -44,7 +44,7 @@ class GramophoneRenderFactory(
     private val configurationListener: (Format?) -> Unit,
     private val audioSinkListener: (PostAmpAudioOutputProvider) -> Unit
 ) :
-    DefaultRenderersFactory(context) {
+    DefaultRenderersFactory(context) {    private val xfx = org.akanework.gramophone.fx.XtractProcessor(context)
     override fun buildTextRenderers(
         context: Context,
         output: TextOutput,
@@ -118,7 +118,7 @@ class GramophoneRenderFactory(
         builder.setAudioProcessorChain(object : AudioProcessorChain {
             override fun getAudioProcessors(inputFormat: Format): Array<out AudioProcessor> {
                 rgAp.setRootFormat(inputFormat)
-                return arrayOf(rgAp)
+                return arrayOf(rgAp, xfx)
             }
 
             override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
