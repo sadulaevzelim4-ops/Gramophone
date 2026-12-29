@@ -435,7 +435,7 @@ class FxActivity : AppCompatActivity() {
             fun text(t: String) = TextView(ui).apply { text = t; textSize = 11f; gravity = Gravity.CENTER }
             val value = text("").apply {
                 textSize = 13f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(color(com.google.android.material.R.attr.colorPrimary))
+                setTextColor(color(androidx.appcompat.R.attr.colorPrimary))
             }
             val s = Slider(ui).apply {
                 valueFrom = -15f; valueTo = 15f; rotation = 270f; labelBehavior = LabelFormatter.LABEL_GONE
