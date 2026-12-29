@@ -105,7 +105,7 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
             else -> AudioProcessor.AudioFormat.NOT_SET
         }
 
-    override fun queueInput(inputBuffer: ByteBuffer) {
+    override fun queueInput(inputBuffer: ByteBuffer) {        if (!inputBuffer.hasRemaining()) return
         val out = replaceOutputBuffer(inputBuffer.remaining())
         val ch = inputAudioFormat.channelCount
         val sr = inputAudioFormat.sampleRate
