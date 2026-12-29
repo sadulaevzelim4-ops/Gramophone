@@ -1,61 +1,95 @@
 package org.akanework.gramophone.fx
 
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Bundle
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.*
 
 object Fx {
     val freqs = intArrayOf(60, 150, 400, 1000, 2500, 5000, 10000, 15000)
-    // название, размер, приглушение верхов, уровень эффекта
-    val presets = listOf(
-        "Комната" to floatArrayOf(.35f, .5f, .20f), "Клуб" to floatArrayOf(.55f, .4f, .25f),
-        "Зал" to floatArrayOf(.75f, .3f, .30f), "Собор" to floatArrayOf(.93f, .2f, .40f),
-        "Пластина" to floatArrayOf(.65f, .05f, .30f))
-
-    @Volatile var eqOn = false
-    @Volatile var reverbOn = false
-    @Volatile var room = .55f
-    @Volatile var damp = .4f
-    @Volatile var wet = .25f
-    val gains = FloatArray(8)
+    private val defaults = mapOf(
+        "pre" to 0f, "q" to 1.1f, "bass" to 0f, "treble" to 0f,
+        "g0" to 0f, "g1" to 0f, "g2" to 0f, "g3" to 0f, "g4" to 0f, "g5" to 0f, "g6" to 0f, "g7" to 0f,
+        "room" to .55f, "damp" to .4f, "wet" to .25f, "dry" to .9f, "delay" to 0f, "cut" to 100f, "rw" to 1f,
+        "vol" to 0f, "width" to 1f, "bal" to 0f)
+    private val values = ConcurrentHashMap(defaults)
+    private val flags = ConcurrentHashMap(mapOf(
+        "eq" to false, "rv" to false, "snd" to false, "mono" to false, "safe" to true))
     @Volatile var version = 0
 
+    operator fun get(k: String) = values[k]!!
+    operator fun set(k: String, v: Float) { values[k] = v; version++ }
+    fun on(k: String) = flags[k]!!
+    fun flag(k: String, v: Boolean) { flags[k] = v; version++ }
+    fun reset(keys: List<String>) { keys.forEach { values[it] = defaults[it]!! }; version++ }
+
     private fun prefs(c: Context) = c.getSharedPreferences("xtract_fx", Context.MODE_PRIVATE)
-    fun load(c: Context) = prefs(c).run {
-        eqOn = getBoolean("eq", false); reverbOn = getBoolean("rv", false)
-        room = getFloat("room", .55f); damp = getFloat("damp", .4f); wet = getFloat("wet", .25f)
-        for (i in 0..7) gains[i] = getFloat("g$i", 0f)
+    fun load(c: Context) {
+        val p = prefs(c)
+        defaults.forEach { (k, v) -> values[k] = p.getFloat(k, v) }
+        flags.keys.forEach { flags[it] = p.getBoolean(it, flags[it]!!) }
         version++
     }
-    fun save(c: Context) {
-        version++
-        prefs(c).edit().apply {
-            putBoolean("eq", eqOn); putBoolean("rv", reverbOn)
-            putFloat("room", room); putFloat("damp", damp); putFloat("wet", wet)
-            for (i in 0..7) putFloat("g$i", gains[i])
-        }.apply()
+    fun save(c: Context) = prefs(c).edit().apply {
+        values.forEach { (k, v) -> putFloat(k, v) }
+        flags.forEach { (k, v) -> putBoolean(k, v) }
+    }.apply()
+}
+
+// запас звука около 0,2 с, чтобы эффекты отзывались быстрее
+private const val BUFFER_MS = 200
+
+fun smallBuffer(builder: AudioTrack.Builder, config: AudioOutputProvider.OutputConfig) {
+    val sample = when (config.encoding) {
+        AudioFormat.ENCODING_PCM_16BIT -> 2
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 4
+        else -> return
     }
+    val min = AudioTrack.getMinBufferSize(config.sampleRate, config.channelMask, config.encoding)
+    if (min <= 0) return
+    val frame = sample * Integer.bitCount(config.channelMask)
+    val wanted = config.sampleRate * BUFFER_MS / 1000 * frame
+    builder.setBufferSizeInBytes(maxOf(min, wanted))
 }
 
 private class Biquad {
-    var b0 = 1f; var b1 = 0f; var b2 = 0f; var a1 = 0f; var a2 = 0f
-    private var z1 = 0f; private var z2 = 0f
-    fun peak(f: Int, db: Float, sr: Int) {
+    private var b0 = 1f; private var b1 = 0f; private var b2 = 0f
+    private var a1 = 0f; private var a2 = 0f; private var z1 = 0f; private var z2 = 0f
+    // type: 0 полоса, -1 полка басов, 1 полка верхов
+    fun set(type: Int, f: Int, db: Float, q: Float, sr: Int) {
         if (db == 0f || f > sr * .45f) { b0 = 1f; b1 = 0f; b2 = 0f; a1 = 0f; a2 = 0f; return }
         val a = 10f.pow(db / 40f)
         val w = (2 * PI * f / sr).toFloat()
-        val al = sin(w) / 2.2f
-        val a0 = 1 + al / a
-        b0 = (1 + al * a) / a0; b1 = -2 * cos(w) / a0; b2 = (1 - al * a) / a0
-        a1 = b1; a2 = (1 - al / a) / a0
+        val cs = cos(w)
+        val a0: Float
+        if (type == 0) {
+            val al = sin(w) / (2 * q)
+            a0 = 1 + al / a
+            b0 = 1 + al * a; b1 = -2 * cs; b2 = 1 - al * a
+            a1 = -2 * cs; a2 = 1 - al / a
+        } else {
+            val k = 2 * sqrt(a) * sin(w) / 1.414f
+            val s = -type.toFloat()
+            a0 = (a + 1) + s * (a - 1) * cs + k
+            b0 = a * ((a + 1) - s * (a - 1) * cs + k)
+            b1 = s * 2 * a * ((a - 1) - s * (a + 1) * cs)
+            b2 = a * ((a + 1) - s * (a - 1) * cs - k)
+            a1 = -s * 2 * ((a - 1) + s * (a + 1) * cs)
+            a2 = (a + 1) + s * (a - 1) * cs - k
+        }
+        b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0
     }
     fun run(x: Float): Float {
         val y = b0 * x + z1
@@ -65,18 +99,29 @@ private class Biquad {
     }
 }
 
-private class Reverb(sr: Int, spread: Int) {
+private class Reverb(private val sr: Int, spread: Int) {
     private val combs = intArrayOf(1116, 1277, 1422, 1557).map { FloatArray((it + spread) * sr / 44100) }
     private val alls = intArrayOf(556, 341).map { FloatArray((it + spread) * sr / 44100) }
     private val ci = IntArray(4); private val ai = IntArray(2); private val low = FloatArray(4)
+    private val line = FloatArray(sr / 5); private var li = 0; private var hp = 0f
+    private var fb = 0f; private var d = 0f; private var delay = 0; private var cut = 0f
+    fun update() {
+        fb = .7f + Fx["room"] * .28f
+        d = Fx["damp"] * .6f
+        delay = (Fx["delay"] * sr / 1000).toInt().coerceIn(0, line.size - 1)
+        cut = 1 - exp((-2 * PI * Fx["cut"] / sr).toFloat())
+    }
     fun run(x: Float): Float {
+        line[li] = x
+        val late = line[(li - delay + line.size) % line.size]
+        li = (li + 1) % line.size
+        hp += cut * (late - hp)
+        val input = (late - hp) * .15f
         var out = 0f
-        val fb = .7f + Fx.room * .28f
-        val d = Fx.damp * .6f
         for (n in 0..3) {
             val b = combs[n]; val y = b[ci[n]]
             low[n] = y * (1 - d) + low[n] * d
-            b[ci[n]] = x * .15f + low[n] * fb
+            b[ci[n]] = input + low[n] * fb
             ci[n] = (ci[n] + 1) % b.size
             out += y
         }
@@ -94,7 +139,9 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
     init { Fx.load(context) }
     private var eq = emptyArray<Array<Biquad>>()
     private var rv = emptyArray<Reverb>()
-    private var key = ""
+    private var frame = FloatArray(0)
+    private var tail = FloatArray(0)
+    @Volatile private var key = ""
     private var seen = -1
     private var wasReverb = false
 
@@ -105,110 +152,173 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
             else -> AudioProcessor.AudioFormat.NOT_SET
         }
 
-    override fun queueInput(inputBuffer: ByteBuffer) {        if (!inputBuffer.hasRemaining()) return
+    // переключение трека или перемотка: забываем хвост
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onFlush() { key = "" }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        if (!inputBuffer.hasRemaining()) return
         val out = replaceOutputBuffer(inputBuffer.remaining())
         val ch = inputAudioFormat.channelCount
         val sr = inputAudioFormat.sampleRate
-        val eqOn = Fx.eqOn
-        val rvOn = Fx.reverbOn
-        if (key != "$sr/$ch") {
+        val enc = inputAudioFormat.encoding
+        val eqOn = Fx.on("eq"); val rvOn = Fx.on("rv"); val snd = Fx.on("snd")
+        if (key != "$sr/$ch" || (rvOn && !wasReverb)) {
             key = "$sr/$ch"; seen = -1
-            eq = Array(ch) { Array(8) { Biquad() } }
+            eq = Array(ch) { Array(10) { Biquad() } }
             rv = Array(ch) { Reverb(sr, it * 23) }
+            frame = FloatArray(ch); tail = FloatArray(ch)
         }
-        if (rvOn && !wasReverb) rv = Array(ch) { Reverb(sr, it * 23) }
         wasReverb = rvOn
+        if (!eqOn && !rvOn && !snd) {
+            out.put(inputBuffer); out.flip(); return
+        }
         if (seen != Fx.version) {
             seen = Fx.version
-            for (c in eq) for (i in 0..7) c[i].peak(Fx.freqs[i], Fx.gains[i], sr)
+            for (c in eq) {
+                for (i in 0..7) c[i].set(0, Fx.freqs[i], Fx["g$i"], Fx["q"], sr)
+                c[8].set(-1, 100, Fx["bass"], 1f, sr)
+                c[9].set(1, 8000, Fx["treble"], 1f, sr)
+            }
+            rv.forEach { it.update() }
         }
-        // запас по громкости, чтобы подъём полос не давал хрип
-        val pre = if (eqOn) 10f.pow(-max(0f, Fx.gains.max()) / 20f) else 1f
-        if (!eqOn && !rvOn) {
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
-        val enc = inputAudioFormat.encoding
-        var c = 0
+        var boost = max(Fx["bass"], Fx["treble"])
+        for (i in 0..7) boost = max(boost, Fx["g$i"])
+        val head = if (Fx.on("safe")) max(0f, boost) else 0f
+        val pre = if (eqOn) 10f.pow((Fx["pre"] - head) / 20f) else 1f
+        val vol = if (snd) 10f.pow(Fx["vol"] / 20f) else 1f
+        val wet = Fx["wet"]; val dry = Fx["dry"]; val rw = Fx["rw"]
+        val width = if (Fx.on("mono")) 0f else Fx["width"]
+        val bal = Fx["bal"]
         while (inputBuffer.hasRemaining()) {
-            var x = pre * when (enc) {
-                C.ENCODING_PCM_16BIT -> inputBuffer.short / 32768f
-                C.ENCODING_PCM_24BIT -> {
-                    val lo = inputBuffer.get().toInt() and 255
-                    val mid = inputBuffer.get().toInt() and 255
-                    val hi = inputBuffer.get().toInt()
-                    (lo or (mid shl 8) or (hi shl 16)) / 8388608f
+            for (c in 0 until ch) {
+                var x = pre * when (enc) {
+                    C.ENCODING_PCM_16BIT -> inputBuffer.short / 32768f
+                    C.ENCODING_PCM_24BIT -> {
+                        val lo = inputBuffer.get().toInt() and 255
+                        val mid = inputBuffer.get().toInt() and 255
+                        val hi = inputBuffer.get().toInt()
+                        (lo or (mid shl 8) or (hi shl 16)) / 8388608f
+                    }
+                    C.ENCODING_PCM_32BIT -> inputBuffer.int / 2147483648f
+                    else -> inputBuffer.float
                 }
-                C.ENCODING_PCM_32BIT -> inputBuffer.int / 2147483648f
-                else -> inputBuffer.float
+                if (eqOn) for (f in eq[c]) x = f.run(x)
+                frame[c] = x
+                if (rvOn) tail[c] = rv[c].run(x)
             }
-            if (eqOn) for (f in eq[c]) x = f.run(x)
-            if (rvOn) x = x * (1 - Fx.wet * .5f) + rv[c].run(x) * Fx.wet
-            x = x.coerceIn(-1f, 1f)
-            when (enc) {
-                C.ENCODING_PCM_16BIT -> out.putShort((x * 32767f).toInt().toShort())
-                C.ENCODING_PCM_24BIT -> {
-                    val v = (x * 8388607f).toInt()
-                    out.put(v.toByte()); out.put((v shr 8).toByte()); out.put((v shr 16).toByte())
+            if (rvOn) {
+                if (ch == 2) stereo(tail, rw)
+                for (c in 0 until ch) frame[c] = frame[c] * dry + tail[c] * wet
+            }
+            if (snd && ch == 2) {
+                stereo(frame, width)
+                frame[0] *= min(1f, 1 - bal); frame[1] *= min(1f, 1 + bal)
+            }
+            for (c in 0 until ch) {
+                var x = frame[c] * vol
+                // мягкий ограничитель вместо хрипа
+                if (abs(x) > .9f) x = sign(x) * (.9f + .1f * tanh((abs(x) - .9f) / .1f))
+                when (enc) {
+                    C.ENCODING_PCM_16BIT -> out.putShort((x * 32767f).toInt().toShort())
+                    C.ENCODING_PCM_24BIT -> {
+                        val v = (x * 8388607f).toInt()
+                        out.put(v.toByte()); out.put((v shr 8).toByte()); out.put((v shr 16).toByte())
+                    }
+                    C.ENCODING_PCM_32BIT -> out.putInt((x * 2147483647.0).toInt())
+                    else -> out.putFloat(x)
                 }
-                C.ENCODING_PCM_32BIT -> out.putInt((x * 2147483647.0).toInt())
-                else -> out.putFloat(x)
             }
-            c = (c + 1) % ch
         }
         out.flip()
+    }
+
+    private fun stereo(a: FloatArray, w: Float) {
+        val m = (a[0] + a[1]) / 2
+        val s = (a[0] - a[1]) / 2 * w
+        a[0] = m + s; a[1] = m - s
     }
 }
 
 class FxActivity : AppCompatActivity() {
+    private lateinit var box: LinearLayout
+
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(com.google.android.material.R.style.Theme_Material3_DynamicColors_DayNight)
         super.onCreate(savedInstanceState)
         Fx.load(this)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 48)
+        box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 96)
         }
-        fun label(t: String) = box.addView(TextView(this).apply { text = t })
-        fun toggle(t: String, on: Boolean, set: (Boolean) -> Unit) =
-            box.addView(MaterialSwitch(this).apply {
-                text = t; isChecked = on
-                setOnCheckedChangeListener { _, v -> set(v); Fx.save(context) }
-            })
-        fun slider(t: String, from: Float, to: Float, v: Float, set: (Float) -> Unit): Slider {
-            label(t)
-            return Slider(this).apply {
-                valueFrom = from; valueTo = to; value = v.coerceIn(from, to)
-                addOnChangeListener { _, x, user -> if (user) { set(x); Fx.save(context) } }
-                box.addView(this)
-            }
-        }
-        toggle("Эквалайзер, 8 полос (±12 дБ)", Fx.eqOn) { Fx.eqOn = it }
-        val bands = Fx.freqs.mapIndexed { i, f ->
-            slider("$f Гц", -12f, 12f, Fx.gains[i]) { Fx.gains[i] = it }
-        }
-        box.addView(Button(this).apply {
-            text = "Сбросить эквалайзер"
-            setOnClickListener {
-                Fx.gains.fill(0f); bands.forEach { it.value = 0f }; Fx.save(context)
+
+        toggle("Эквалайзер", "eq")
+        presets(listOf("g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"), listOf(
+            "Ровный" to floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+            "Бас" to floatArrayOf(7f, 5f, 2f, 0f, 0f, 0f, 0f, 0f),
+            "Вокал" to floatArrayOf(-3f, -2f, 0f, 3f, 4f, 2f, 0f, -1f),
+            "Рок" to floatArrayOf(4f, 3f, -1f, -2f, 1f, 3f, 4f, 3f),
+            "Электро" to floatArrayOf(6f, 4f, 0f, -2f, 0f, 2f, 4f, 5f)))
+        Fx.freqs.forEachIndexed { i, f -> slider("$f Гц, дБ", "g$i", -15f, 15f) }
+        slider("Полка басов (до 100 Гц), дБ", "bass", -12f, 12f)
+        slider("Полка верхов (от 8 кГц), дБ", "treble", -12f, 12f)
+        slider("Предусиление, дБ", "pre", -12f, 6f)
+        slider("Узость полос (Q)", "q", .4f, 4f)
+        toggle("Защита от перегруза (тише при подъеме)", "safe")
+
+        toggle("Реверберация", "rv")
+        presets(listOf("room", "damp", "wet", "dry", "delay", "cut", "rw"), listOf(
+            "Комната" to floatArrayOf(.35f, .5f, .2f, .95f, 5f, 150f, .8f),
+            "Ванная" to floatArrayOf(.45f, .1f, .35f, .85f, 0f, 250f, .7f),
+            "Клуб" to floatArrayOf(.55f, .4f, .25f, .9f, 15f, 120f, 1f),
+            "Зал" to floatArrayOf(.75f, .3f, .3f, .85f, 30f, 120f, 1f),
+            "Собор" to floatArrayOf(.93f, .2f, .4f, .8f, 60f, 100f, 1.3f),
+            "Пластина" to floatArrayOf(.65f, .05f, .3f, .9f, 0f, 200f, 1.2f),
+            "Космос" to floatArrayOf(1f, .15f, .5f, .7f, 100f, 180f, 1.6f)))
+        slider("Размер и длина хвоста", "room", 0f, 1f)
+        slider("Приглушение верхов", "damp", 0f, 1f)
+        slider("Уровень эха", "wet", 0f, 1f)
+        slider("Уровень прямого звука", "dry", 0f, 1f)
+        slider("Задержка перед эхом, мс", "delay", 0f, 190f)
+        slider("Срез басов в эхе, Гц", "cut", 20f, 1000f)
+        slider("Ширина эха", "rw", 0f, 2f)
+
+        toggle("Обработка звука", "snd")
+        slider("Усиление громкости, дБ", "vol", -12f, 12f)
+        slider("Ширина стерео", "width", 0f, 2f)
+        slider("Баланс (влево / вправо)", "bal", -1f, 1f)
+        toggle("Моно", "mono")
+
+        setContentView(ScrollView(this).apply {
+            id = android.R.id.primary; fitsSystemWindows = true; addView(box)
+        })
+    }
+
+    private fun toggle(t: String, k: String) = box.addView(MaterialSwitch(this).apply {
+        text = t; textSize = 18f; isChecked = Fx.on(k)
+        setOnCheckedChangeListener { _, v -> Fx.flag(k, v); Fx.save(context) }
+    })
+
+    private fun slider(t: String, k: String, from: Float, to: Float) {
+        val label = TextView(this)
+        fun show() { label.text = "$t: ${"%.2f".format(Fx[k])}" }
+        show()
+        box.addView(label)
+        box.addView(Slider(this).apply {
+            valueFrom = from; valueTo = to; value = Fx[k].coerceIn(from, to)
+            addOnChangeListener { _, x, user ->
+                if (user) { Fx[k] = x; show(); Fx.save(context) }
             }
         })
-        toggle("Реверберация", Fx.reverbOn) { Fx.reverbOn = it }
-        val presetRow = LinearLayout(this)
-        box.addView(HorizontalScrollView(this).apply { addView(presetRow) })
-        val r = slider("Размер помещения", 0f, 1f, Fx.room) { Fx.room = it }
-        val d = slider("Приглушение верхов", 0f, 1f, Fx.damp) { Fx.damp = it }
-        val w = slider("Уровень эффекта", 0f, 1f, Fx.wet) { Fx.wet = it }
-        Fx.presets.forEach { (name, p) ->
-            presetRow.addView(Button(this).apply {
-                text = name
-                setOnClickListener {
-                    Fx.room = p[0]; Fx.damp = p[1]; Fx.wet = p[2]
-                    r.value = p[0]; d.value = p[1]; w.value = p[2]
-                    Fx.save(context)
-                }
-            })
-        }
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(box) })
+    }
+
+    private fun presets(keys: List<String>, list: List<Pair<String, FloatArray>>) {
+        val row = LinearLayout(this)
+        fun button(t: String, action: () -> Unit) = row.addView(Button(this).apply {
+            text = t
+            setOnClickListener { action(); Fx.save(context); recreate() }
+        })
+        list.forEach { (name, v) -> button(name) { keys.forEachIndexed { i, k -> Fx[k] = v[i] } } }
+        button("Сброс") { Fx.reset(keys) }
+        box.addView(HorizontalScrollView(this).apply { addView(row) })
     }
 }
