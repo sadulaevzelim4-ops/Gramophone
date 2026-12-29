@@ -1,6 +1,7 @@
 package org.akanework.gramophone.fx
 
 import android.content.Context
+import android.content.res.Configuration
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
@@ -286,6 +287,11 @@ class FxActivity : AppCompatActivity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun sync() { Fx.save(this); refresh.forEach { it() } }
     private fun column() = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
+    // в тёмной теме фон чисто чёрный (AMOLED)
+    private fun surface(attr: Int) =
+        if (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+            android.graphics.Color.BLACK else color(attr)
+
     private fun color(attr: Int) = MaterialColors.getColor(ui, attr, 0)
 
     override fun onStart() {
@@ -424,14 +430,16 @@ class FxActivity : AppCompatActivity() {
         val list = ScrollView(ui).apply { addView(page) }
         scroll = list
         setContentView(FrameLayout(ui).apply {
-            setBackgroundColor(color(com.google.android.material.R.attr.colorSurface))
-            ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
+            setBackgroundColor(surface(com.google.android.material.R.attr.colorSurface))
+            fun pad(v: View, insets: WindowInsetsCompat) {
                 val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                insets
             }
+            ViewCompat.getRootWindowInsets(window.decorView)?.let { pad(this, it) }
+            ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets -> pad(v, insets); insets }
             addView(list)
         })
+        ViewCompat.requestApplyInsets(window.decorView)
     }
 
     private fun card(page: LinearLayout, title: String, k: String, fill: (LinearLayout) -> Unit) {
@@ -440,7 +448,7 @@ class FxActivity : AppCompatActivity() {
         fill(box)
         page.addView(MaterialCardView(ui).apply {
             radius = dp(28).toFloat(); strokeWidth = 0; cardElevation = 0f
-            setCardBackgroundColor(color(com.google.android.material.R.attr.colorSurfaceContainer))
+            setCardBackgroundColor(surface(com.google.android.material.R.attr.colorSurfaceContainer))
             addView(box)
         },
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
