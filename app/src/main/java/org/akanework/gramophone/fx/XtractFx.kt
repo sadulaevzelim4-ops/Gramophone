@@ -4,6 +4,23 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Typeface
+import android.view.ContextThemeWrapper
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.color.DynamicColorsOptions
+import com.google.android.material.color.MaterialColors
+import com.google.common.util.concurrent.ListenableFuture
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -251,14 +268,71 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
 
 class FxActivity : AppCompatActivity() {
     private val refresh = mutableListOf<() -> Unit>()
+    private lateinit var ui: Context
+    private var player: ListenableFuture<MediaController>? = null
+    private var cover: Any? = null
+    private var scroll: ScrollView? = null
+    private val opened = mutableSetOf<Int>()
+    private var extras = 0
+
+    private fun color(attr: Int) = MaterialColors.getColor(ui, attr, 0)
+
+    override fun onStart() {
+        super.onStart()
+        val token = SessionToken.getAllServiceTokens(this).firstOrNull { it.packageName == packageName } ?: return
+        val future = MediaController.Builder(this, token).buildAsync()
+        player = future
+        future.addListener({
+            if (player === future) runCatching {
+                val p = future.get()
+                p.addListener(object : Player.Listener {
+                    override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = tint(mediaMetadata)
+                })
+                tint(p.mediaMetadata)
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    override fun onStop() {
+        player?.let { MediaController.releaseFuture(it) }
+        player = null
+        super.onStop()
+    }
+
+    // акцент берём из обложки играющего трека
+    private fun tint(meta: MediaMetadata) {
+        val data: Any? = meta.artworkData ?: meta.artworkUri
+        if (data == cover) return
+        cover = data
+        if (data == null) { render(null); return }
+        SingletonImageLoader.get(this).enqueue(ImageRequest.Builder(this)
+            .data(data).size(128).allowHardware(false)
+            .target(onSuccess = { if (data == cover) render(it.toBitmap()) },
+                onError = { if (data == cover) render(null) })
+            .build())
+    }
+
+    private fun render(art: Bitmap?) {
+        val base = ContextThemeWrapper(this, com.google.android.material.R.style.Theme_Material3_DynamicColors_DayNight)
+        ui = if (art == null) base else DynamicColors.wrapContextIfAvailable(
+            base, DynamicColorsOptions.Builder().setContentBasedSource(art).build())
+        val y = scroll?.scrollY ?: 0
+        refresh.clear(); extras = 0
+        build()
+        scroll?.post { scroll?.scrollTo(0, y) }
+    }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun sync() { Fx.save(this); refresh.forEach { it() } }
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun column() = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(com.google.android.material.R.style.Theme_Material3_DynamicColors_DayNight)
         super.onCreate(savedInstanceState)
         Fx.load(this)
+        render(null)
+    }
+
+    private fun build() {
         val page = column().apply { setPadding(dp(12), dp(12), dp(12), dp(32)) }
 
         val gains = (0..7).map { "g$it" }
@@ -315,19 +389,28 @@ class FxActivity : AppCompatActivity() {
         reset(page, "Сбросить все эффекты", gains + extraEq + reverb + sound) {
             Fx.flag("mono", false); Fx.flag("safe", true)
         }
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(page) })
+        scroll = ScrollView(ui).apply {
+            fitsSystemWindows = true
+            setBackgroundColor(color(com.google.android.material.R.attr.colorSurface))
+            addView(page)
+        }
+        setContentView(scroll)
     }
 
     private fun card(page: LinearLayout, title: String, k: String, fill: (LinearLayout) -> Unit) {
         val box = column().apply { setPadding(dp(16), dp(8), dp(16), dp(12)) }
         toggle(box, title, k, 20f)
         fill(box)
-        page.addView(MaterialCardView(this).apply { radius = dp(24).toFloat(); addView(box) },
+        page.addView(MaterialCardView(ui).apply {
+            radius = dp(28).toFloat(); strokeWidth = 0; cardElevation = 0f
+            setCardBackgroundColor(color(com.google.android.material.R.attr.colorSurfaceContainer))
+            addView(box)
+        },
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     }
 
     private fun toggle(box: LinearLayout, t: String, k: String, size: Float = 16f) {
-        val s = MaterialSwitch(this).apply {
+        val s = MaterialSwitch(ui).apply {
             text = t; textSize = size; isChecked = Fx.on(k)
             setOnCheckedChangeListener { _, v -> Fx.flag(k, v); Fx.save(context) }
         }
@@ -336,8 +419,8 @@ class FxActivity : AppCompatActivity() {
     }
 
     private fun slider(box: LinearLayout, t: String, k: String, from: Float, to: Float) {
-        val label = TextView(this)
-        val s = Slider(this).apply { valueFrom = from; valueTo = to; labelBehavior = LabelFormatter.LABEL_GONE }
+        val label = TextView(ui)
+        val s = Slider(ui).apply { valueFrom = from; valueTo = to; labelBehavior = LabelFormatter.LABEL_GONE }
         val show = { label.text = "$t: " + (if (to > 100f) "%.0f" else "%.1f").format(Fx[k]) }
         s.addOnChangeListener { _, x, user -> if (user) { Fx[k] = x; Fx.save(this); sync() } }
         refresh += { s.value = Fx[k].coerceIn(from, to); show() }
@@ -346,12 +429,15 @@ class FxActivity : AppCompatActivity() {
     }
 
     private fun bands(box: LinearLayout) {
-        val row = LinearLayout(this).apply { clipChildren = false; setPadding(0, dp(8), 0, dp(8)) }
+        val row = LinearLayout(ui).apply { clipChildren = false; setPadding(0, dp(8), 0, dp(8)) }
         listOf("60", "150", "400", "1к", "2.5к", "5к", "10к", "15к").forEachIndexed { i, name ->
             val k = "g$i"
-            fun text(t: String) = TextView(this).apply { text = t; textSize = 11f; gravity = Gravity.CENTER }
-            val value = text("")
-            val s = Slider(this).apply {
+            fun text(t: String) = TextView(ui).apply { text = t; textSize = 11f; gravity = Gravity.CENTER }
+            val value = text("").apply {
+                textSize = 13f; typeface = Typeface.DEFAULT_BOLD
+                setTextColor(color(com.google.android.material.R.attr.colorPrimary))
+            }
+            val s = Slider(ui).apply {
                 valueFrom = -15f; valueTo = 15f; rotation = 270f; labelBehavior = LabelFormatter.LABEL_GONE
                 setOnTouchListener { v, e ->
                     if (e.actionMasked == MotionEvent.ACTION_DOWN) v.parent.requestDisallowInterceptTouchEvent(true)
@@ -362,7 +448,7 @@ class FxActivity : AppCompatActivity() {
             s.addOnChangeListener { _, x, user -> if (user) { Fx[k] = x; sync() } }
             refresh += show
             show()
-            val frame = FrameLayout(this).apply {
+            val frame = FrameLayout(ui).apply {
                 clipChildren = false
                 addView(s, FrameLayout.LayoutParams(dp(200), dp(48), Gravity.CENTER))
             }
@@ -378,12 +464,17 @@ class FxActivity : AppCompatActivity() {
     }
 
     private fun chips(box: LinearLayout, keys: List<String>, list: List<Pair<String, FloatArray>>) {
-        val group = ChipGroup(this)
+        val group = ChipGroup(ui)
         list.forEach { (name, v) ->
-            val chip = Chip(this).apply {
+            val chip = Chip(ui).apply {
                 setChipDrawable(ChipDrawable.createFromAttributes(
                     context, null, 0, com.google.android.material.R.style.Widget_Material3_Chip_Filter))
                 text = name; isCheckable = true
+                chipStrokeWidth = 0f
+                chipBackgroundColor = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(color(com.google.android.material.R.attr.colorSecondaryContainer),
+                        color(com.google.android.material.R.attr.colorSurfaceContainerHighest)))
                 setOnClickListener { keys.forEachIndexed { i, k -> Fx[k] = v[i] }; sync() }
             }
             val mark = { chip.isChecked = keys.indices.all { abs(Fx[keys[it]] - v[it]) < .01f } }
@@ -395,10 +486,12 @@ class FxActivity : AppCompatActivity() {
     }
 
     private fun extra(box: LinearLayout, fill: (LinearLayout) -> Unit) {
-        val inner = column().apply { visibility = View.GONE }
+        val id = extras++
+        val inner = column().apply { visibility = if (id in opened) View.VISIBLE else View.GONE }
         fill(inner)
         box.addView(button("Дополнительно") {
-            inner.visibility = if (inner.visibility == View.GONE) View.VISIBLE else View.GONE
+            if (!opened.remove(id)) opened.add(id)
+            inner.visibility = if (id in opened) View.VISIBLE else View.GONE
         })
         box.addView(inner)
     }
@@ -407,7 +500,9 @@ class FxActivity : AppCompatActivity() {
         box.addView(button(t) { Fx.reset(keys); also(); sync() })
 
     private fun button(t: String, action: () -> Unit) =
-        MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        MaterialButton(ui).apply {
+            backgroundTintList = ColorStateList.valueOf(color(com.google.android.material.R.attr.colorSecondaryContainer))
+            setTextColor(color(com.google.android.material.R.attr.colorOnSecondaryContainer))
             text = t; setOnClickListener { action() }
         }
 }
