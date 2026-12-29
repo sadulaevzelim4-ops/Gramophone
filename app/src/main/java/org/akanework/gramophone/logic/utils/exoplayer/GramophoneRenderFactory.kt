@@ -111,7 +111,7 @@ class GramophoneRenderFactory(
         val builder = DefaultAudioSink.Builder(context)
         val aop = PostAmpAudioOutputProvider(
             ExtendedAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context)
-                .setMaxPlaybackSpeed(4f).build()), rgAp, context)
+                .setMaxPlaybackSpeed(4f).setAudioTrackBuilderModifier { b, c -> org.akanework.gramophone.fx.smallBuffer(b, c) }.build()), rgAp, context)
         builder.setAudioOutputProvider(aop)
         builder.setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
         builder.setEnableHighResolutionPcmOutput(pcmEncodingRestrictionLifted)
