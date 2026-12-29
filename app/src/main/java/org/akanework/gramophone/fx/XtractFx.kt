@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.content.ContentUris
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -274,12 +276,31 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
     }
 }
 
+// запоминает, с какими настройками цвета красится сам плеер
+object Art {
+    @Volatile var options: DynamicColorsOptions? = null
+    @Volatile var changed: (() -> Unit)? = null
+
+    @JvmStatic fun wrap(context: Context): Context = DynamicColors.wrapContextIfAvailable(context)
+    @JvmStatic fun wrap(context: Context, theme: Int): Context =
+        DynamicColors.wrapContextIfAvailable(context, theme)
+    @JvmStatic fun wrap(context: Context, o: DynamicColorsOptions): Context {
+        val seed = o.contentBasedSeedColor
+        if (seed != null && seed != options?.contentBasedSeedColor) {
+            options = o
+            Handler(Looper.getMainLooper()).post { changed?.invoke() }
+        }
+        return DynamicColors.wrapContextIfAvailable(context, o)
+    }
+}
+
 class FxActivity : AppCompatActivity() {
     private val refresh = mutableListOf<() -> Unit>()
     private lateinit var ui: Context
     private var player: ListenableFuture<MediaController>? = null
     private var cover: String? = null
     private var note: String? = null
+    private var lastArt: Bitmap? = null
     private var scroll: ScrollView? = null
     private val opened = mutableSetOf<Int>()
     private var extras = 0
@@ -296,6 +317,7 @@ class FxActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        Art.changed = { render(lastArt) }
         val token = SessionToken.getAllServiceTokens(this).firstOrNull { it.packageName == packageName }
             ?: return render(null, "сервис плеера не найден")
         val future = MediaController.Builder(this, token).buildAsync()
@@ -312,6 +334,7 @@ class FxActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        Art.changed = null
         player?.let { MediaController.releaseFuture(it) }
         player = null
         super.onStop()
@@ -321,6 +344,8 @@ class FxActivity : AppCompatActivity() {
     private fun tint(meta: MediaMetadata) {
         val title = meta.title?.toString() ?: return render(null, "плеер не передал песню")
         if (title == cover) return
+        // трек сменился при открытом экране: прежние цвета плеера устарели
+        if (cover != null) Art.options = null
         cover = title
         Thread {
             val art = findArt(title)
@@ -351,10 +376,11 @@ class FxActivity : AppCompatActivity() {
     }.getOrNull()
 
     private fun render(art: Bitmap?, problem: String? = null) {
-        note = problem
+        lastArt = art
+        val options = Art.options ?: art?.let { DynamicColorsOptions.Builder().setContentBasedSource(it).build() }
+        note = if (options == null) problem else null
         val base = ContextThemeWrapper(this, com.google.android.material.R.style.Theme_Material3_DynamicColors_DayNight)
-        ui = if (art == null) base else DynamicColors.wrapContextIfAvailable(
-            base, DynamicColorsOptions.Builder().setContentBasedSource(art).build())
+        ui = if (options == null) base else DynamicColors.wrapContextIfAvailable(base, options)
         val y = scroll?.scrollY ?: 0
         refresh.clear(); extras = 0
         build()
