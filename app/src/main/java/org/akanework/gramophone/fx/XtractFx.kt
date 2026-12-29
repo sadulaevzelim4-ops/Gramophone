@@ -283,6 +283,9 @@ class FxActivity : AppCompatActivity() {
     private val opened = mutableSetOf<Int>()
     private var extras = 0
 
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun sync() { Fx.save(this); refresh.forEach { it() } }
+    private fun column() = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
     private fun color(attr: Int) = MaterialColors.getColor(ui, attr, 0)
 
     override fun onStart() {
