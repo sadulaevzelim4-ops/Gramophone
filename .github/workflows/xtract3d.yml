@@ -36,6 +36,20 @@ jobs:
               f.write_text("\n".join(lines))
           if n == 0:
               raise SystemExit("Кнопка эквалайзера в плеере не найдена")
+          total = 0
+          for f in P("app/src/main").rglob("*.kt"):
+              if f.name == "XtractFx.kt":
+                  continue
+              t, k = re.subn(r"(?:com\.google\.android\.material\.color\.)?\bDynamicColors\s*\.\s*wrapContextIfAvailable\s*\(", "org.akanework.gramophone.fx.Art.wrap(", f.read_text())
+              if k:
+                  total += k; f.write_text(t); print("Цвета плеера подключены:", f)
+          if total == 0:
+              print("::warning::Цвета плеера не подключены")
+              for f in P("app/src/main").rglob("*.*"):
+                  if f.suffix in (".kt", ".java"):
+                      for i, l in enumerate(f.read_text().split("\n"), 1):
+                          if re.search("DynamicColor|ContentBased|MaterialColors|colorScheme|QuantizerCelebi", l):
+                              print(f, i, l.strip())
           PY
           grep -rq "rgAp, xfx" app/src/main || echo "::warning::Эффекты не подключены к звуку"
       - run: ./gradlew :app:assembleRelease
