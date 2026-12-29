@@ -4,6 +4,13 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.content.ContentUris
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Size
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Typeface
@@ -270,7 +277,8 @@ class FxActivity : AppCompatActivity() {
     private val refresh = mutableListOf<() -> Unit>()
     private lateinit var ui: Context
     private var player: ListenableFuture<MediaController>? = null
-    private var cover: Any? = null
+    private var cover: String? = null
+    private var note: String? = null
     private var scroll: ScrollView? = null
     private val opened = mutableSetOf<Int>()
     private var extras = 0
@@ -279,17 +287,18 @@ class FxActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        val token = SessionToken.getAllServiceTokens(this).firstOrNull { it.packageName == packageName } ?: return
+        val token = SessionToken.getAllServiceTokens(this).firstOrNull { it.packageName == packageName }
+            ?: return render(null, "сервис плеера не найден")
         val future = MediaController.Builder(this, token).buildAsync()
         player = future
         future.addListener({
-            if (player === future) runCatching {
+            if (player === future) runCatching<Unit> {
                 val p = future.get()
                 p.addListener(object : Player.Listener {
                     override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = tint(mediaMetadata)
                 })
                 tint(p.mediaMetadata)
-            }
+            }.onFailure { render(null, "нет связи с плеером: ${it.javaClass.simpleName}") }
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -301,18 +310,39 @@ class FxActivity : AppCompatActivity() {
 
     // акцент берём из обложки играющего трека
     private fun tint(meta: MediaMetadata) {
-        val data: Any? = meta.artworkData ?: meta.artworkUri
-        if (data == cover) return
-        cover = data
-        if (data == null) { render(null); return }
-        SingletonImageLoader.get(this).enqueue(ImageRequest.Builder(this)
-            .data(data).size(128).allowHardware(false)
-            .target(onSuccess = { if (data == cover) render(it.toBitmap()) },
-                onError = { if (data == cover) render(null) })
-            .build())
+        val title = meta.title?.toString() ?: return render(null, "плеер не передал песню")
+        if (title == cover) return
+        cover = title
+        Thread {
+            val art = findArt(title)
+                ?: meta.artworkData?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            runOnUiThread {
+                if (cover != title || isDestroyed) return@runOnUiThread
+                val uri = meta.artworkUri
+                if (art != null) render(art)
+                else if (uri == null) render(null, "обложка не найдена")
+                else SingletonImageLoader.get(this).enqueue(ImageRequest.Builder(this)
+                    .data(uri).size(256).allowHardware(false)
+                    .target(onSuccess = { if (cover == title) render(it.toBitmap()) },
+                        onError = { if (cover == title) render(null, "обложка не открылась") })
+                    .build())
+            }
+        }.start()
     }
 
-    private fun render(art: Bitmap?) {
+    private fun findArt(title: String): Bitmap? = runCatching {
+        if (Build.VERSION.SDK_INT < 29) return@runCatching null
+        val all = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        contentResolver.query(all, arrayOf(MediaStore.Audio.Media._ID),
+            "title=? OR _display_name LIKE ?", arrayOf(title, "$title.%"), null)?.use {
+            if (!it.moveToFirst()) null else contentResolver
+                .loadThumbnail(ContentUris.withAppendedId(all, it.getLong(0)), Size(256, 256), null)
+                .copy(Bitmap.Config.ARGB_8888, false)
+        }
+    }.getOrNull()
+
+    private fun render(art: Bitmap?, problem: String? = null) {
+        note = problem
         val base = ContextThemeWrapper(this, com.google.android.material.R.style.Theme_Material3_DynamicColors_DayNight)
         ui = if (art == null) base else DynamicColors.wrapContextIfAvailable(
             base, DynamicColorsOptions.Builder().setContentBasedSource(art).build())
@@ -321,14 +351,12 @@ class FxActivity : AppCompatActivity() {
         build()
         scroll?.post { scroll?.scrollTo(0, y) }
     }
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun sync() { Fx.save(this); refresh.forEach { it() } }
-    private fun column() = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(com.google.android.material.R.style.Theme_Material3_DynamicColors_DayNight)
         super.onCreate(savedInstanceState)
         Fx.load(this)
+        supportActionBar?.hide()
         render(null)
     }
 
@@ -389,12 +417,18 @@ class FxActivity : AppCompatActivity() {
         reset(page, "Сбросить все эффекты", gains + extraEq + reverb + sound) {
             Fx.flag("mono", false); Fx.flag("safe", true)
         }
-        scroll = ScrollView(ui).apply {
-            fitsSystemWindows = true
+        note?.let { page.addView(TextView(ui).apply { text = "Цвет обложки: $it"; textSize = 12f }) }
+        val list = ScrollView(ui).apply { addView(page) }
+        scroll = list
+        setContentView(FrameLayout(ui).apply {
             setBackgroundColor(color(com.google.android.material.R.attr.colorSurface))
-            addView(page)
-        }
-        setContentView(scroll)
+            ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
+                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+            addView(list)
+        })
     }
 
     private fun card(page: LinearLayout, title: String, k: String, fill: (LinearLayout) -> Unit) {
@@ -438,7 +472,7 @@ class FxActivity : AppCompatActivity() {
                 setTextColor(color(androidx.appcompat.R.attr.colorPrimary))
             }
             val s = Slider(ui).apply {
-                valueFrom = -15f; valueTo = 15f; rotation = 270f; labelBehavior = LabelFormatter.LABEL_GONE
+                valueFrom = -15f; valueTo = 15f; rotation = 270f; thumbHeight = dp(28); labelBehavior = LabelFormatter.LABEL_GONE
                 setOnTouchListener { v, e ->
                     if (e.actionMasked == MotionEvent.ACTION_DOWN) v.parent.requestDisallowInterceptTouchEvent(true)
                     false
