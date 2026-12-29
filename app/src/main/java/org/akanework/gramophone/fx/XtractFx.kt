@@ -4,6 +4,15 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipDrawable
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.slider.LabelFormatter
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.C
@@ -241,84 +250,164 @@ class XtractProcessor(context: Context) : BaseAudioProcessor() {
 }
 
 class FxActivity : AppCompatActivity() {
-    private lateinit var box: LinearLayout
+    private val refresh = mutableListOf<() -> Unit>()
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun sync() { Fx.save(this); refresh.forEach { it() } }
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(com.google.android.material.R.style.Theme_Material3_DynamicColors_DayNight)
         super.onCreate(savedInstanceState)
         Fx.load(this)
-        box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 96)
+        val page = column().apply { setPadding(dp(12), dp(12), dp(12), dp(32)) }
+
+        val gains = (0..7).map { "g$it" }
+        val extraEq = listOf("bass", "treble", "pre", "q")
+        card(page, "Эквалайзер", "eq") { box ->
+            chips(box, gains, listOf(
+                "Ровный" to floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+                "Бас" to floatArrayOf(7f, 5f, 2f, 0f, 0f, 0f, 0f, 0f),
+                "Вокал" to floatArrayOf(-3f, -2f, 0f, 3f, 4f, 2f, 0f, -1f),
+                "Рок" to floatArrayOf(4f, 3f, -1f, -2f, 1f, 3f, 4f, 3f),
+                "Электро" to floatArrayOf(6f, 4f, 0f, -2f, 0f, 2f, 4f, 5f)))
+            bands(box)
+            extra(box) {
+                slider(it, "Бас", "bass", -12f, 12f)
+                slider(it, "Верха", "treble", -12f, 12f)
+                slider(it, "Предусиление", "pre", -12f, 6f)
+                slider(it, "Узость полос", "q", .4f, 4f)
+                toggle(it, "Защита от перегруза", "safe")
+            }
+            reset(box, "Сбросить эквалайзер", gains + extraEq)
         }
 
-        toggle("Эквалайзер", "eq")
-        presets(listOf("g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"), listOf(
-            "Ровный" to floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
-            "Бас" to floatArrayOf(7f, 5f, 2f, 0f, 0f, 0f, 0f, 0f),
-            "Вокал" to floatArrayOf(-3f, -2f, 0f, 3f, 4f, 2f, 0f, -1f),
-            "Рок" to floatArrayOf(4f, 3f, -1f, -2f, 1f, 3f, 4f, 3f),
-            "Электро" to floatArrayOf(6f, 4f, 0f, -2f, 0f, 2f, 4f, 5f)))
-        Fx.freqs.forEachIndexed { i, f -> slider("$f Гц, дБ", "g$i", -15f, 15f) }
-        slider("Полка басов (до 100 Гц), дБ", "bass", -12f, 12f)
-        slider("Полка верхов (от 8 кГц), дБ", "treble", -12f, 12f)
-        slider("Предусиление, дБ", "pre", -12f, 6f)
-        slider("Узость полос (Q)", "q", .4f, 4f)
-        toggle("Защита от перегруза (тише при подъеме)", "safe")
-
-        toggle("Реверберация", "rv")
-        presets(listOf("room", "damp", "wet", "dry", "delay", "cut", "rw"), listOf(
-            "Комната" to floatArrayOf(.35f, .5f, .2f, .95f, 5f, 150f, .8f),
-            "Ванная" to floatArrayOf(.45f, .1f, .35f, .85f, 0f, 250f, .7f),
-            "Клуб" to floatArrayOf(.55f, .4f, .25f, .9f, 15f, 120f, 1f),
-            "Зал" to floatArrayOf(.75f, .3f, .3f, .85f, 30f, 120f, 1f),
-            "Собор" to floatArrayOf(.93f, .2f, .4f, .8f, 60f, 100f, 1.3f),
-            "Пластина" to floatArrayOf(.65f, .05f, .3f, .9f, 0f, 200f, 1.2f),
-            "Космос" to floatArrayOf(1f, .15f, .5f, .7f, 100f, 180f, 1.6f)))
-        slider("Размер и длина хвоста", "room", 0f, 1f)
-        slider("Приглушение верхов", "damp", 0f, 1f)
-        slider("Уровень эха", "wet", 0f, 1f)
-        slider("Уровень прямого звука", "dry", 0f, 1f)
-        slider("Задержка перед эхом, мс", "delay", 0f, 190f)
-        slider("Срез басов в эхе, Гц", "cut", 20f, 1000f)
-        slider("Ширина эха", "rw", 0f, 2f)
-
-        toggle("Обработка звука", "snd")
-        slider("Усиление громкости, дБ", "vol", -12f, 12f)
-        slider("Ширина стерео", "width", 0f, 2f)
-        slider("Баланс (влево / вправо)", "bal", -1f, 1f)
-        toggle("Моно", "mono")
-
-        setContentView(ScrollView(this).apply {
-            id = android.R.id.primary; fitsSystemWindows = true; addView(box)
-        })
-    }
-
-    private fun toggle(t: String, k: String) = box.addView(MaterialSwitch(this).apply {
-        text = t; textSize = 18f; isChecked = Fx.on(k)
-        setOnCheckedChangeListener { _, v -> Fx.flag(k, v); Fx.save(context) }
-    })
-
-    private fun slider(t: String, k: String, from: Float, to: Float) {
-        val label = TextView(this)
-        fun show() { label.text = "$t: ${"%.2f".format(Fx[k])}" }
-        show()
-        box.addView(label)
-        box.addView(Slider(this).apply {
-            valueFrom = from; valueTo = to; value = Fx[k].coerceIn(from, to)
-            addOnChangeListener { _, x, user ->
-                if (user) { Fx[k] = x; show(); Fx.save(context) }
+        val reverb = listOf("room", "damp", "wet", "dry", "delay", "cut", "rw")
+        card(page, "Реверберация", "rv") { box ->
+            chips(box, reverb, listOf(
+                "Комната" to floatArrayOf(.35f, .5f, .2f, .95f, 5f, 150f, .8f),
+                "Ванная" to floatArrayOf(.45f, .1f, .35f, .85f, 0f, 250f, .7f),
+                "Клуб" to floatArrayOf(.55f, .4f, .25f, .9f, 15f, 120f, 1f),
+                "Зал" to floatArrayOf(.75f, .3f, .3f, .85f, 30f, 120f, 1f),
+                "Собор" to floatArrayOf(.93f, .2f, .4f, .8f, 60f, 100f, 1.3f),
+                "Пластина" to floatArrayOf(.65f, .05f, .3f, .9f, 0f, 200f, 1.2f),
+                "Космос" to floatArrayOf(1f, .15f, .5f, .7f, 100f, 180f, 1.6f)))
+            slider(box, "Размер", "room", 0f, 1f)
+            slider(box, "Уровень эха", "wet", 0f, 1f)
+            extra(box) {
+                slider(it, "Приглушение верхов", "damp", 0f, 1f)
+                slider(it, "Прямой звук", "dry", 0f, 1f)
+                slider(it, "Задержка, мс", "delay", 0f, 190f)
+                slider(it, "Срез басов, Гц", "cut", 20f, 1000f)
+                slider(it, "Ширина эха", "rw", 0f, 2f)
             }
-        })
+            reset(box, "Сбросить реверб", reverb)
+        }
+
+        val sound = listOf("vol", "width", "bal")
+        card(page, "Обработка звука", "snd") { box ->
+            slider(box, "Громкость, дБ", "vol", -12f, 12f)
+            slider(box, "Ширина стерео", "width", 0f, 2f)
+            slider(box, "Баланс", "bal", -1f, 1f)
+            toggle(box, "Моно", "mono")
+            reset(box, "Сбросить звук", sound) { Fx.flag("mono", false) }
+        }
+
+        reset(page, "Сбросить все эффекты", gains + extraEq + reverb + sound) {
+            Fx.flag("mono", false); Fx.flag("safe", true)
+        }
+        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(page) })
     }
 
-    private fun presets(keys: List<String>, list: List<Pair<String, FloatArray>>) {
-        val row = LinearLayout(this)
-        fun button(t: String, action: () -> Unit) = row.addView(Button(this).apply {
-            text = t
-            setOnClickListener { action(); Fx.save(context); recreate() }
-        })
-        list.forEach { (name, v) -> button(name) { keys.forEachIndexed { i, k -> Fx[k] = v[i] } } }
-        button("Сброс") { Fx.reset(keys) }
-        box.addView(HorizontalScrollView(this).apply { addView(row) })
+    private fun card(page: LinearLayout, title: String, k: String, fill: (LinearLayout) -> Unit) {
+        val box = column().apply { setPadding(dp(16), dp(8), dp(16), dp(12)) }
+        toggle(box, title, k, 20f)
+        fill(box)
+        page.addView(MaterialCardView(this).apply { radius = dp(24).toFloat(); addView(box) },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     }
+
+    private fun toggle(box: LinearLayout, t: String, k: String, size: Float = 16f) {
+        val s = MaterialSwitch(this).apply {
+            text = t; textSize = size; isChecked = Fx.on(k)
+            setOnCheckedChangeListener { _, v -> Fx.flag(k, v); Fx.save(context) }
+        }
+        refresh += { s.isChecked = Fx.on(k) }
+        box.addView(s, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun slider(box: LinearLayout, t: String, k: String, from: Float, to: Float) {
+        val label = TextView(this)
+        val s = Slider(this).apply { valueFrom = from; valueTo = to; labelBehavior = LabelFormatter.LABEL_GONE }
+        val show = { label.text = "$t: " + (if (to > 100f) "%.0f" else "%.1f").format(Fx[k]) }
+        s.addOnChangeListener { _, x, user -> if (user) { Fx[k] = x; Fx.save(this); sync() } }
+        refresh += { s.value = Fx[k].coerceIn(from, to); show() }
+        s.value = Fx[k].coerceIn(from, to); show()
+        box.addView(label); box.addView(s)
+    }
+
+    private fun bands(box: LinearLayout) {
+        val row = LinearLayout(this).apply { clipChildren = false; setPadding(0, dp(8), 0, dp(8)) }
+        listOf("60", "150", "400", "1к", "2.5к", "5к", "10к", "15к").forEachIndexed { i, name ->
+            val k = "g$i"
+            fun text(t: String) = TextView(this).apply { text = t; textSize = 11f; gravity = Gravity.CENTER }
+            val value = text("")
+            val s = Slider(this).apply {
+                valueFrom = -15f; valueTo = 15f; rotation = 270f; labelBehavior = LabelFormatter.LABEL_GONE
+                setOnTouchListener { v, e ->
+                    if (e.actionMasked == MotionEvent.ACTION_DOWN) v.parent.requestDisallowInterceptTouchEvent(true)
+                    false
+                }
+            }
+            val show = { s.value = Fx[k].coerceIn(-15f, 15f); value.text = "%.0f".format(Fx[k]) }
+            s.addOnChangeListener { _, x, user -> if (user) { Fx[k] = x; sync() } }
+            refresh += show
+            show()
+            val frame = FrameLayout(this).apply {
+                clipChildren = false
+                addView(s, FrameLayout.LayoutParams(dp(200), dp(48), Gravity.CENTER))
+            }
+            val col = column().apply {
+                clipChildren = false
+                addView(value, LinearLayout.LayoutParams(-1, -2))
+                addView(frame, LinearLayout.LayoutParams(-1, dp(200)))
+                addView(text(name), LinearLayout.LayoutParams(-1, -2))
+            }
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        box.addView(row, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun chips(box: LinearLayout, keys: List<String>, list: List<Pair<String, FloatArray>>) {
+        val group = ChipGroup(this)
+        list.forEach { (name, v) ->
+            val chip = Chip(this).apply {
+                setChipDrawable(ChipDrawable.createFromAttributes(
+                    context, null, 0, com.google.android.material.R.style.Widget_Material3_Chip_Filter))
+                text = name; isCheckable = true
+                setOnClickListener { keys.forEachIndexed { i, k -> Fx[k] = v[i] }; sync() }
+            }
+            val mark = { chip.isChecked = keys.indices.all { abs(Fx[keys[it]] - v[it]) < .01f } }
+            refresh += mark
+            mark()
+            group.addView(chip)
+        }
+        box.addView(group)
+    }
+
+    private fun extra(box: LinearLayout, fill: (LinearLayout) -> Unit) {
+        val inner = column().apply { visibility = View.GONE }
+        fill(inner)
+        box.addView(button("Дополнительно") {
+            inner.visibility = if (inner.visibility == View.GONE) View.VISIBLE else View.GONE
+        })
+        box.addView(inner)
+    }
+
+    private fun reset(box: LinearLayout, t: String, keys: List<String>, also: () -> Unit = {}) =
+        box.addView(button(t) { Fx.reset(keys); also(); sync() })
+
+    private fun button(t: String, action: () -> Unit) =
+        MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = t; setOnClickListener { action() }
+        }
 }
