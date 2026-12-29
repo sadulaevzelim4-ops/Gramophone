@@ -19,26 +19,11 @@ jobs:
           sed -i 's#</application>#<activity android:name="org.akanework.gramophone.fx.FxActivity" android:label="Эквалайзер и реверб" android:exported="true"><intent-filter><action android:name="xtract3d.FX"/><category android:name="android.intent.category.DEFAULT"/></intent-filter></activity></application>#' $M
           echo 'releaseType=SelfBuilt' > package.properties
           echo 'android { buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("debug"); applicationIdSuffix = ".xtract3d" } } }' >> app/build.gradle.kts
-      - name: Кнопка эквалайзера и иконка
+      - name: Кнопка эквалайзера
         run: |
           python3 - <<'PY'
           import re, pathlib
           P = pathlib.Path
-          res = P("app/src/main/res")
-          def put(path, text):
-              f = res / path; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text)
-          ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
-          horn = "M30,31C46,33 58,43 63,59L56,63C49,55 39,53 29,57C22,50 23,38 30,31Z"
-          tube = "M59,60C66,68 62,73 52,71"
-          box = "M36,72H72V80H36Z"
-          vec = f'<vector {ns} android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#F2E8D5" android:pathData="{horn}"/><path android:strokeColor="#F2E8D5" android:strokeWidth="5" android:pathData="{tube}"/><path android:fillColor="#F2E8D5" android:pathData="{box}"/></vector>'
-          put("drawable/xt_fg.xml", vec)
-          put("drawable/xt_bg.xml", f'<shape {ns}><solid android:color="#1F3A3D"/></shape>')
-          put("drawable/xt_icon.xml", f'<layer-list {ns}><item android:drawable="@drawable/xt_bg"/><item android:drawable="@drawable/xt_fg"/></layer-list>')
-          put("drawable-anydpi-v26/xt_icon.xml", f'<adaptive-icon {ns}><background android:drawable="@drawable/xt_bg"/><foreground android:drawable="@drawable/xt_fg"/><monochrome android:drawable="@drawable/xt_fg"/></adaptive-icon>')
-          m = P("app/src/main/AndroidManifest.xml")
-          m.write_text(re.sub(r'android:(icon|roundIcon)="[^"]*"', r'android:\1="@drawable/xt_icon"', m.read_text()))
-
           n = 0
           for f in P("app/src/main").rglob("*.kt"):
               lines = f.read_text().split("\n")
